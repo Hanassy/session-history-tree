@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session History Tree</title>
+<meta name="description" content="A topic tree over a long Claude session: summaries at every level, originals on demand, read-only with proof, and cost estimates before any work.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm engineering report. IDEA: the table of contents at the front of a long logbook.
+   PICTURE: the real viewer, large, right under the title. COLOUR/TYPE: white, ink, one yellow slab, Manrope.
+   LAYOUT: title band, screenshot, three facts, install, options, limits. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#e9ecef);--mute:light-dark(#5b6470,#9aa3ad);
+--line:light-dark(#e3e6ea,#263039);--panel:light-dark(#f5f6f8,#171d23);--hi:#ffd84a;--hiink:#101418}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Manrope,system-ui,sans-serif;overflow-x:clip}
+a{color:inherit;text-underline-offset:3px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;margin:10px 0 0}
+.wrap{max-width:1160px;margin:0 auto;padding:0 max(5vw,16px)}
+h1,h2{line-height:1.08;text-wrap:balance;margin:0}
+h2{font-size:clamp(24px,3vw,32px);margin-bottom:14px}
+</style>
+</head>
+<body>
+
+<style>
+.top{padding:clamp(32px,5vw,64px) 0 20px}
+.top h1{font-size:clamp(34px,5vw,52px);font-weight:700}
+.top p{font-size:18px;max-width:62ch;color:var(--mute);margin:14px 0 22px}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);text-decoration:none;font-weight:600}
+.btn.main{background:var(--hi);color:var(--hiink);border-color:var(--hi)}
+</style>
+<header class="top wrap">
+  <h1>A table of contents for a long Claude session</h1>
+  <p>The model reads the <strong>whole</strong> session (every turn from before each context compaction, and the archived and resumed transcript files it continues from) and builds a topic tree: summaries at every level, dates on every leaf, and the original prompt and reply one click away. For Claude Code and Claude chat.</p>
+  <div class="cta">
+    <a class="btn main" href="demo.html">Open the live demo</a>
+    <a class="btn" href="https://github.com/Hanassy/session-history-tree">Source on GitHub</a>
+  </div>
+</header>
+
+<style>
+.shot{padding:10px 0 clamp(28px,4vw,56px)}
+.shot figure{margin:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 18px 50px -20px rgba(16,20,24,.35)}
+.shot img{display:block;width:100%;height:auto}
+.shot figcaption{font-size:13px;color:var(--mute);margin-top:10px}
+</style>
+<section class="shot wrap">
+  <figure><img src="screenshot.png" alt="The viewer: a topic tree with size bars on the left, the prompts of the selected leaf in the middle, and the summary and original of one exchange on the right" width="1440" height="820"></figure>
+  <figcaption>Demo session (fictional): a weather dashboard built over four days, with one context compaction and a model switch.</figcaption>
+</section>
+
+<style>
+.facts{background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:clamp(28px,4vw,56px) 0}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
+.fact h3{font-size:19px;margin:0 0 8px}
+.fact p{margin:0;color:var(--mute)}
+.slab{display:inline-block;background:var(--hi);color:var(--hiink);font-weight:700;padding:2px 10px;border-radius:6px;margin-bottom:10px;font-size:14px}
+@media(max-width:820px){.grid{grid-template-columns:1fr}}
+</style>
+<section class="facts">
+  <div class="wrap grid">
+    <div class="fact"><span class="slab">Whole session</span><h3>Nothing the compaction dropped is lost</h3>
+      <p>Covers every segment before and after context compactions, resumed and archived transcript files, and model switches. Organized by topic; an exchange that spans topics is linked to each, within a scope you set.</p></div>
+    <div class="fact"><span class="slab">Read-only</span><h3>Your transcripts are never written</h3>
+      <p>Sources are opened read-only, every write is guarded, and a SHA-256 of everything already read lets <code>verify</code> prove nothing changed. Originals stay where they are; the tree keeps pointers.</p></div>
+    <div class="fact"><span class="slab">Cost first</span><h3>You see the bill before the work</h3>
+      <p>A free dry run estimates prompts, tokens, time and cost, and the run waits for your yes. Run it on a smaller model, then let a stronger one refine the tree with a hard cap on re-reading.</p></div>
+  </div>
+</section>
+
+<style>
+.install{padding:clamp(28px,4vw,64px) 0}
+.ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}
+.way h3{font-size:17px;margin:0 0 4px}
+.way p{margin:0;color:var(--mute);font-size:15px}
+@media(max-width:900px){.ways{grid-template-columns:1fr}}
+</style>
+<section class="install wrap" id="install">
+  <h2>Install</h2>
+  <div class="ways">
+    <div class="way"><h3>Claude chat</h3><p>Download <code>session-history-tree.skill</code> from the releases page and upload it in Settings → Skills.</p>
+      <pre><a href="https://github.com/Hanassy/session-history-tree/releases">Releases →</a></pre></div>
+    <div class="way"><h3>Claude Code plugin</h3><p>Add the marketplace and install, then run the skill.</p>
+      <pre>/plugin marketplace add Hanassy/session-history-tree
+/plugin install session-history-tree@session-history-tree-tools</pre></div>
+    <div class="way"><h3>By hand</h3><p>Copy the skill folder into <code>~/.claude/skills/</code>. Needs Python 3.8+, standard library only.</p>
+      <pre>plugins/session-history-tree/skills/
+  session-history-tree/</pre></div>
+  </div>
+</section>
+
+<style>
+.opts{padding:0 0 clamp(28px,4vw,64px)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td code{white-space:nowrap}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{border:0;padding:3px 0}}
+</style>
+<section class="opts wrap">
+  <h2>Options</h2>
+  <table class="stack">
+    <thead><tr><th>Ask for</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td><code>/session-history-tree</code></td><td>Builds or extends the tree for the current session, after showing the estimate.</td></tr>
+      <tr><td><code>--model haiku</code> · <code>--effort low</code></td><td>The reading and summarizing run in sub-agents on that model and effort. No API key; same plan.</td></tr>
+      <tr><td><code>--lift 2</code></td><td>An exchange's other topics may be placed up to two levels above its leaf; <code>0</code> keeps one leaf, <code>no</code> allows the whole tree.</td></tr>
+      <tr><td><code>review --model opus --max-reread 10%</code></td><td>A stronger model refines structure and summaries, re-reading originals only for suspects, never above the cap.</td></tr>
+      <tr><td><code>hook on</code> / <code>hook off</code></td><td>Claude Code, opt-in: collects new prompts and adds matching originals to each new prompt.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<style>
+.limits{background:var(--panel);border-top:1px solid var(--line);padding:clamp(28px,4vw,56px) 0}
+.limits ul{margin:0;padding-left:20px;color:var(--mute);max-width:80ch}
+.limits li{margin:6px 0}
+footer{padding:28px 0;font-size:14px;color:var(--mute)}
+</style>
+<section class="limits">
+  <div class="wrap">
+    <h2>Good to know</h2>
+    <ul>
+      <li>Estimates are rough (±40%): token counts depend on language and on how much tool output the turns hold.</li>
+      <li>In chat, the session is read through Claude's conversation tool and the viewer keeps the text; pointers to originals work in Claude Code.</li>
+      <li>Recall finds what is similar, not what is current. In long projects the repository and your <code>CLAUDE.md</code> stay the source of truth.</li>
+    </ul>
+  </div>
+</section>
+<footer class="wrap">MIT licensed · Hanassy RnD · Not affiliated with Anthropic.</footer>
+</body>
+</html>

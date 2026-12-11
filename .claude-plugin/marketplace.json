@@ -1,0 +1,12 @@
+{
+  "name": "session-history-tree-tools",
+  "description": "Session History Tree: a model-built topic tree over a Claude session's history",
+  "owner": { "name": "Hanassy RnD" },
+  "plugins": [
+    {
+      "name": "session-history-tree",
+      "source": "./plugins/session-history-tree",
+      "description": "Browse the current session's history as a nested topic tree, built incrementally and strictly read-only over the transcript"
+    }
+  ]
+}

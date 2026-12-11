@@ -1,0 +1,11 @@
+{
+  "name": "session-history-tree",
+  "description": "Browse the current session's history as a nested topic tree (3+ levels) with summaries, dates and on-demand originals. Read-only over transcripts, incremental, with cost estimates and approval.",
+  "version": "7.0.0",
+  "author": {
+    "name": "Hanassy RnD"
+  },
+  "homepage": "https://hanassy.github.io/session-history-tree/",
+  "repository": "https://github.com/Hanassy/session-history-tree",
+  "license": "MIT"
+}
