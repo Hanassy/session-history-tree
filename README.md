@@ -26,9 +26,11 @@ was asked, decided and changed, and read the original rather than a summary of a
 - **Summaries at every level.** Each node summarizes everything below it; each exchange has a
   summary of its prompt and of its reply. The originals are not copied into the state, only
   pointers to them (file, byte offset, length).
-- **The whole current session.** It covers every segment before and after context compactions,
-  earlier transcript files the session was resumed from (`.jsonl` and `.jsonl.gz`), and model
-  switches. Other sessions stay out unless you ask for them.
+- **The whole code project, without the code.** In Claude Code it covers every conversation in the
+  project's transcript folder: segments before and after context compactions, resumed and archived
+  files (`.jsonl`, `.jsonl.gz`), Claude Desktop continuation files, worktrees, and model switches.
+  Code blocks and tool output are not sent to the model; a leaf still opens the full original.
+  `--session-only` limits it to the current conversation. Other projects stay out.
 - **Incremental.** Each run adds what is new and refreshes only the summaries on the affected
   paths. The tree is rebuilt only when you ask.
 - **Viewer.** One HTML file with the tree, cluster sizes as fill bars, search, date filters,
@@ -94,6 +96,13 @@ are in one standard-library script, `scripts/stm.py`.
   turns contain.
 - In chat there are no transcript files: the skill reads the conversation through Claude's own
   conversation tool, and the viewer keeps the text (pointers work only in Claude Code).
+- Claude Desktop continues a long conversation in new transcript files without a link; the skill
+  joins them by their shared conversation title. A continuation without a title can be added with
+  `scan --with`.
+- Claude Code deletes terminal/IDE transcripts 30 days after their last use (`cleanupPeriodDays`;
+  Claude Desktop conversations are kept). Parts deleted that way cannot be read back by any tool.
+  Run `diagnose` to see what is still on disk, and set e.g. `"cleanupPeriodDays": 3650` in
+  `~/.claude/settings.json` to keep long sessions in the future.
 - The transcript format belongs to Claude Code and can change; if a scan finds fewer prompts than
   expected, please open an issue with the `scan` output.
 - Recall into new prompts (`hook on`) retrieves what is *similar*, not what is *current*. In long
