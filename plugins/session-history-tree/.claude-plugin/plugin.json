@@ -1,7 +1,7 @@
 {
   "name": "session-history-tree",
-  "description": "Browse the current session's history as a nested topic tree (3+ levels) with summaries, dates and on-demand originals. Read-only over transcripts, incremental, with cost estimates and approval.",
-  "version": "7.0.0",
+  "description": "Browse the project or conversation history as a nested topic tree (3+ levels) with summaries, dates and on-demand originals. Read-only over transcripts, incremental, with cost estimates and approval.",
+  "version": "8.0.0",
   "author": {
     "name": "Hanassy RnD"
   },

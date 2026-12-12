@@ -37,20 +37,54 @@ The session transcripts are the user's originals. You **only read them**.
   bytes in any tracked file shows as `CHANGED` (exit code 2). Run it after a session of
   work, or whenever the user asks whether the files are intact.
 - If the guard raises `[read-only guard]`, do not work around it. Pick another output path.
-- Everything the skill writes goes to its state dir (default `~/.claude/session-tree/<session-id>/`)
+- Everything the skill writes goes to its state dir (default `~/.claude/session-tree/project-<folder>/` in Claude Code, `<session-id>/` with `--session-only` or in chat)
   or to the explicit `--out` HTML path.
 
-## Scope — the current session, nothing else, but all of it
+## Scope — in Claude Code: the whole code project, but no code
 
-The default scope is the session the skill is invoked from, **including everything it is made
-of**: segments before and after context compactions, earlier transcript files it was resumed
-from, gzipped archives of those, and turns run on different models. All of these
-prompts go into the same tree, placed by topic, never by segment. Their **original** text is used
-(what the user actually typed, and the full replies), never compaction summaries. Summaries are
-kept only as events. Do **not** scan other sessions,
-the project folder, or the whole `~/.claude` library unless the user explicitly asks for that
-(then `--current-project` or `--all`). Each session has its own state and its own tree,
-so trees never mix.
+In Claude Code the default scope is the **code project** the skill is invoked from: every
+conversation transcript in the current session's project folder under `~/.claude/projects`
+(one folder per working directory), plus folders this session continues from (worktrees, `/cd`).
+That covers segments before and after context compactions, earlier and resumed files, gzipped
+archives, model switches, Claude Desktop continuation files, and other conversations in the same
+project. All prompts go into one tree, placed by topic, never by file or segment. Their **original**
+text is used, never compaction summaries (those are kept only as events). The state is per project
+(`~/.claude/session-tree/project-<folder>/`); an older per-session state is copied in once.
+
+`--session-only` narrows it to this conversation (its linked files and same-title Desktop files),
+with a per-session state. `--all` (whole library) only on explicit request. Other projects are
+never mixed in. In chat the scope is the current conversation.
+
+**No code for the model.** Fenced code blocks in prompts and replies are replaced by one line
+(`[code: python, 200 lines]`) in everything sent to the model (`pending`, `reread`); tool inputs and
+outputs (file contents, edits, command output) are never sent, only a one-line step such as
+`Edit model.py`. Opening a leaf still shows the full original, code included. `--keep-code` turns
+the stripping off.
+
+Set-aside copies of the session's transcript (`<session>.jsonl.superseded-<ts>`,
+`<session>.orphaned-<ts>-<x>.jsonl`) are part of the session and are scanned too.
+A session that changed working directory (a worktree, `/cd`) keeps its earlier transcripts in a
+different folder under `~/.claude/projects`; the scan follows the session's links into the other
+project folders too (read-only, unrelated sessions are not taken). Model switches and compactions
+stay in the same file.
+
+**Conversations continued in Claude Desktop.** The app continues one conversation in a new
+transcript file every few days, without a parent link. It keeps the conversation title next to each
+file (`<session>/custom-title.json`), so by default the scan also takes every transcript in the same
+project folder(s) with the **same title** (and what those continue from). Prompts copied from one
+file into the next (same time and text) are kept once. `--no-same-title` turns this off. For a file
+that belongs but has no title, `STM diagnose --find "<words from an old message>"` names it and
+`STM scan --with <session-id or file>` adds it (remembered for later runs). Never guess files into
+a session: add only what the title, `--find`, or the user confirms.
+
+**Long sessions (weeks or months).** Claude Code deletes local transcripts older than
+`cleanupPeriodDays` (default **30 days**) in a silent background sweep. If the tree covers only the
+last month of a longer session, run `STM diagnose` (read-only) and show the user its verdict: it lists
+every file of the session with its date range, counts earlier messages the session refers to that are
+no longer on disk, and reports the retention setting. Deleted parts cannot be recovered by this skill
+(only from a backup the user made). Tell the user that raising the setting, e.g.
+`"cleanupPeriodDays": 3650` in `~/.claude/settings.json`, protects what is still there; it is their
+decision, so never edit settings files yourself for this.
 
 ## Step 1 — pick the source
 
@@ -423,6 +457,7 @@ were created, and what is still pending, if anything. Don't recap the steps.
 | `review [--model M] [--max-reread 10%] [--lift N\|no] [--offset N --limit N] [--done]` | review pass over the digests (needs an approved `estimate --review`) |
 | `reread IDS…` | review only: originals, counted against `--max-reread` |
 | `serve [--port N] [--no-open]` | local read-only viewer that opens originals from the source |
+| `diagnose [--find TEXT]` | read-only: files and folders of this session and their dates, which file holds a given old text, earlier parts missing from disk, `cleanupPeriodDays` |
 | `verify` | sha256 proof that every tracked source file is unchanged |
 | `hook on\|off\|status [--scope local\|project\|user] [--k N] [--budget N] [--pending-note N] [--no-recall]` | explicit opt-in: install/remove the auto-collect + auto-recall hook |
 | `hook-run` | what the hook calls (reads the hook JSON on stdin); not for manual use |
@@ -432,7 +467,7 @@ were created, and what is still pending, if anything. Don't recap the steps.
 | `import-state FILE [--force\|--if-newer]` | restore state from a viewer `.html` or a `store.json` (alias `import-html`); keeps the file's own timestamp |
 | `status` | summary |
 
-Global options, placed before the subcommand: `--session ID` (default: current session), `--all` (whole library, explicit request only), `--state DIR` (default `~/.claude/session-tree/<session-id>`). Use the same global options for every command in a run, so they all hit the same state.
+Global options, placed before the subcommand: `--session ID` (default: current session), `--session-only` (this conversation, not the whole project), `--keep-code` (send code blocks to the model), `--all` (whole library, explicit request only), `--state DIR` (default `~/.claude/session-tree/<session-id>`). Use the same global options for every command in a run, so they all hit the same state.
 
 What gets extracted from Claude Code transcripts (`.jsonl` and `.jsonl.gz`): real user prompts
 only. Tool results, `isMeta` lines, system-reminders, local command output, compaction summaries

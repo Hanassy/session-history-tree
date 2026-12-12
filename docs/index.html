@@ -36,7 +36,7 @@ h2{font-size:clamp(24px,3vw,32px);margin-bottom:14px}
 </style>
 <header class="top wrap">
   <h1>A table of contents for a long Claude session</h1>
-  <p>The model reads the <strong>whole</strong> session (every turn from before each context compaction, and the archived and resumed transcript files it continues from) and builds a topic tree: summaries at every level, dates on every leaf, and the original prompt and reply one click away. For Claude Code and Claude chat.</p>
+  <p>The model reads the <strong>whole</strong> project history (every conversation in the code project, every turn from before each context compaction, and the archived, resumed and continued transcript files), without the code, and builds a topic tree: summaries at every level, dates on every leaf, and the original prompt and reply one click away. For Claude Code and Claude chat.</p>
   <div class="cta">
     <a class="btn main" href="demo.html">Open the live demo</a>
     <a class="btn" href="https://github.com/Hanassy/session-history-tree">Source on GitHub</a>
@@ -107,7 +107,7 @@ td code{white-space:nowrap}
   <table class="stack">
     <thead><tr><th>Ask for</th><th>What happens</th></tr></thead>
     <tbody>
-      <tr><td><code>/session-history-tree</code></td><td>Builds or extends the tree for the current session, after showing the estimate.</td></tr>
+      <tr><td><code>/session-history-tree</code></td><td>Builds or extends the tree for the current code project (or chat), after showing the estimate.</td></tr>
       <tr><td><code>--model haiku</code> · <code>--effort low</code></td><td>The reading and summarizing run in sub-agents on that model and effort. No API key; same plan.</td></tr>
       <tr><td><code>--lift 2</code></td><td>An exchange's other topics may be placed up to two levels above its leaf; <code>0</code> keeps one leaf, <code>no</code> allows the whole tree.</td></tr>
       <tr><td><code>review --model opus --max-reread 10%</code></td><td>A stronger model refines structure and summaries, re-reading originals only for suspects, never above the cap.</td></tr>

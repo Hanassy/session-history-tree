@@ -30,6 +30,7 @@ Subcommands
 import argparse
 import datetime as _dt
 import hashlib
+import gzip
 import json
 import os
 import re
@@ -45,6 +46,9 @@ SOURCE_ROOTS = set()      # dirs that must never be written into
 SOURCE_FILES = set()      # exact files that must never be written
 ALLOWED_WRITE_ROOTS = set()
 TRANSCRIPT_EXT = (".jsonl", ".jsonl.gz")
+# Claude Code also sets earlier copies of a session's transcript aside instead of overwriting them:
+#   <session>.jsonl.superseded-<timestamp>   and   <session>.orphaned-<timestamp>-<suffix>.jsonl
+TRANSCRIPT_RE = re.compile(r"\.jsonl(\.gz)?$|\.jsonl\.superseded-[^/\\]+$")
 
 
 # --------------------------------------------------------------------------
@@ -83,7 +87,7 @@ def check_writable(path):
     for root in SOURCE_ROOTS:
         if _inside(rp, root):
             raise SystemExit(f"[read-only guard] refusing to write inside source: {rp}")
-    if rp.endswith(TRANSCRIPT_EXT):
+    if TRANSCRIPT_RE.search(rp):
         raise SystemExit(f"[read-only guard] refusing to write a transcript-type file: {rp}")
     if ALLOWED_WRITE_ROOTS and not any(_inside(rp, r) for r in ALLOWED_WRITE_ROOTS):
         raise SystemExit(f"[read-only guard] path outside allowed output locations: {rp}")
@@ -198,7 +202,22 @@ def projects_dir():
 
 
 def is_transcript(fn):
-    return fn.endswith(TRANSCRIPT_EXT)
+    return bool(TRANSCRIPT_RE.search(fn))
+
+
+def transcript_kind(fn):
+    if ".superseded-" in fn:
+        return "superseded"
+    if ".orphaned-" in fn:
+        return "orphaned"
+    if fn.endswith(".gz"):
+        return "archive"
+    return "transcript"
+
+
+def session_of_file(fn):
+    """session id a transcript file name belongs to (also for set-aside copies)."""
+    return os.path.basename(fn).split(".jsonl")[0].split(".orphaned-")[0]
 
 
 def transcripts_in(root):
@@ -211,6 +230,7 @@ def transcripts_in(root):
 
 
 def find_session_file(sid):
+    """the live transcript of a session (not a set-aside copy)."""
     for f in transcripts_in(projects_dir()):
         b = os.path.basename(f)
         if b in (sid + ".jsonl", sid + ".jsonl.gz"):
@@ -219,7 +239,7 @@ def find_session_file(sid):
 
 
 def newest_jsonl(root):
-    files = transcripts_in(root)
+    files = [f for f in transcripts_in(root) if transcript_kind(f) in ("transcript", "archive")]
     return max(files, key=lambda f: os.stat(f).st_mtime_ns) if files else None
 
 
@@ -234,7 +254,7 @@ def current_session(args):
         path = newest_jsonl(os.path.join(projects_dir(), project_dir_for_cwd(os.getcwd())))
         how = how or "newest in this project"
         if path and not sid:
-            sid = os.path.basename(path).split(".jsonl")[0]
+            sid = session_of_file(path)
     args._cur = (sid or "chat", path, how or "none")
     return args._cur
 
@@ -246,7 +266,17 @@ def setup_state(args):
     elif args.all:
         state = _real(os.path.join(default_state_dir(), "all"))
     else:
-        state = _real(os.path.join(default_state_dir(), current_session(args)[0]))
+        sid, path, _ = current_session(args)
+        if path and not getattr(args, "session_only", False):
+            state = _real(os.path.join(default_state_dir(), "project-" + os.path.basename(os.path.dirname(path))))
+            old = os.path.join(default_state_dir(), sid, "store.json")
+            if not os.path.exists(os.path.join(state, "store.json")) and os.path.isfile(old):
+                ALLOWED_WRITE_ROOTS.add(state)
+                with open(old, "r", encoding="utf-8") as fh:
+                    data = fh.read()
+                safe_write(os.path.join(state, "store.json"), data)
+        else:
+            state = _real(os.path.join(default_state_dir(), sid))
     if os.path.isdir(state) and any(is_transcript(f) for f in os.listdir(state)):
         raise SystemExit(f"[read-only guard] state dir contains transcripts (looks like a source): {state}")
     ALLOWED_WRITE_ROOTS.add(state)
@@ -277,27 +307,73 @@ def file_index(path):
     return {"uuids": uu, "refs": (parents | leafs) - uu, "sids": sids, "first": first}
 
 
-def lineage(start):
-    """start file + every earlier file it continues from (transitively)."""
-    cands = [f for f in transcripts_in(os.path.dirname(start)) if f != start]
+def _mentions(path, tokens):
+    """cheap read-only pre-filter: does the file's raw text contain any of the tokens?"""
+    if not tokens:
+        return False
+    pat = re.compile("|".join(re.escape(t) for t in tokens).encode())
+    opener = gzip.open if path.endswith(".gz") else open
+    try:
+        with opener(path, "rb") as fh:
+            tail = b""
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    return False
+                if pat.search(tail + chunk):
+                    return True
+                tail = chunk[-80:]
+    except OSError:
+        return False
+
+
+def lineage(start, everywhere=True):
+    """start file + every earlier file it continues from (transitively).
+    Looks in the start file's project folder (and its sub-folders) first; with everywhere=True it
+    also looks in the other project folders, because a session that changed working directory
+    (worktree, /cd) keeps its earlier transcripts under a different project folder."""
+    home = os.path.dirname(start)
+    local = [f for f in transcripts_in(home) if f != start]
+    remote = []
+    if everywhere:
+        pd = projects_dir()
+        if os.path.isdir(pd) and os.path.realpath(home).startswith(os.path.realpath(pd)):
+            remote = [f for f in transcripts_in(pd) if os.path.dirname(f) != home and f not in local]
     idx = {start: file_index(start)}
     members = {start}
     need = set(idx[start]["refs"])
     sids = set(idx[start]["sids"])
+    known = set(idx[start]["uuids"])
+    my_sid = session_of_file(start)
+
+    def take(f):
+        i = idx[f]
+        if (i["uuids"] & need) or (i["sids"] & sids) or session_of_file(f) == my_sid:
+            members.add(f)
+            need.update(i["refs"])
+            sids.update(i["sids"])
+            known.update(i["uuids"])
+            return True
+        return False
+
     changed = True
     while changed:
         changed = False
-        for f in cands:
+        for f in local:
             if f in members:
                 continue
             if f not in idx:
                 idx[f] = file_index(f)
-            i = idx[f]
-            if (i["uuids"] & need) or (i["sids"] & sids):
-                members.add(f)
-                need |= i["refs"]
-                sids |= i["sids"]
-                changed = True
+            changed |= take(f)
+        tokens = sorted((need - known) | sids)
+        for f in remote:
+            if f in members:
+                continue
+            if f not in idx:
+                if session_of_file(f) != my_sid and not _mentions(f, tokens):
+                    continue           # not indexed: may be re-checked when tokens grow
+                idx[f] = file_index(f)
+            changed |= take(f)
     return sorted(members, key=lambda f: (idx[f]["first"], f))
 
 
@@ -362,13 +438,13 @@ def project_dir_for_cwd(cwd):
 
 def resolve_scan_files(args, required=True):
     """(src, files) for the requested scope; ([] when no transcript and not required)."""
-    if args.source:
+    if getattr(args, "source", None):
         src = _real(args.source)
         files = [src] if os.path.isfile(src) else sorted(transcripts_in(src))
     elif args.all:
         src = _real(projects_dir())
         files = sorted(transcripts_in(src))
-    elif args.current_project:
+    elif getattr(args, "current_project", False):
         src = _real(os.path.join(projects_dir(), project_dir_for_cwd(os.getcwd())))
         files = sorted(transcripts_in(src))
     else:
@@ -379,10 +455,158 @@ def resolve_scan_files(args, required=True):
             raise SystemExit(f"no transcript file found for the current session ({sid}). "
                              "In chat, use ingest-json; otherwise pass --session ID or --source.")
         src = _real(path)
-        files = lineage(src) if not args.no_lineage else [src]
+        no_lin = getattr(args, "no_lineage", False)
+        files = lineage(src) if not no_lin else [src]
+        if not getattr(args, "session_only", False):
+            # default: the whole code project = every conversation in this session's project folder,
+            # plus folders the session continues from (worktrees, /cd)
+            for d in sorted({os.path.dirname(f) for f in files}):
+                for g in transcripts_in(d):
+                    if g not in files:
+                        files.append(g)
+            files = sorted(files, key=lambda f: (file_index(f)["first"], f))
+            args._scope = "project"
+        if getattr(args, "session_only", False) and not no_lin and not getattr(args, "no_same_title", False):
+            extra = same_title_files(files)
+            for g in extra:
+                for h in lineage(g, everywhere=False):
+                    if h not in files:
+                        files.append(h)
+            args._same_title = [os.path.basename(g) for g in extra]
+            files = sorted(files, key=lambda f: (file_index(f)["first"], f))
+        files = add_with_files(args, files)
     if not os.path.exists(src):
         raise SystemExit(f"source not found: {src}")
     return src, files
+
+
+def resolve_transcript_ref(ref):
+    """a session id, file name or path -> transcript path under the projects folder (read-only)."""
+    if os.path.isfile(ref):
+        return _real(ref)
+    hits = [f for f in transcripts_in(projects_dir())
+            if os.path.basename(f) == ref or session_of_file(f) == ref]
+    live = [f for f in hits if transcript_kind(f) in ("transcript", "archive")]
+    return _real((live or hits)[0]) if hits else None
+
+
+def add_with_files(args, files):
+    """files the user explicitly said belong to this session (--with), remembered in the state."""
+    refs = list(getattr(args, "with_", None) or [])
+    try:
+        refs += load_store(setup_state(args)).get("with", [])
+    except Exception:
+        pass
+    out = list(files)
+    for ref in dict.fromkeys(refs):
+        f = resolve_transcript_ref(ref)
+        if not f:
+            raise SystemExit(f"--with: no transcript found for {ref!r}")
+        for g in lineage(f, everywhere=False):
+            if g not in out:
+                out.append(g)
+    args._with_refs = list(dict.fromkeys(refs))
+    return sorted(out, key=lambda f: (file_index(f)["first"], f))
+
+
+def session_title(f):
+    """Claude Desktop keeps a conversation title next to the transcript (<session>/custom-title.json)."""
+    tp = os.path.join(os.path.dirname(f), session_of_file(f), "custom-title.json")
+    try:
+        with open(tp, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        return ""
+    if isinstance(d, str):
+        return d
+    if isinstance(d, dict):
+        for k in ("title", "customTitle", "name"):
+            if isinstance(d.get(k), str):
+                return d[k]
+        for v in d.values():
+            if isinstance(v, str):
+                return v
+    return ""
+
+
+def cmd_diagnose(args):
+    """Read-only report: which transcript files belong to this session, what dates they cover,
+    whether earlier parts are referenced but missing from disk, and the retention setting."""
+    state = setup_state(args)
+    sid, path, how = current_session(args)
+    if not path:
+        raise SystemExit(f"no transcript file found for the current session ({sid}); diagnose is for Claude Code")
+    proj = os.path.dirname(path)
+    members = set(resolve_scan_files(args)[1])
+    folders = sorted({os.path.dirname(f) for f in members} | {proj})
+    files = []
+    all_uuids, refs = set(), set()
+    for f in sorted({f for d in folders for f in transcripts_in(d)} | set(members)):
+        i = file_index(f)
+        all_uuids |= i["uuids"]
+        last = ""
+        for ev in iter_events(f):
+            ts = ev.get("timestamp") or ""
+            if ts > last:
+                last = ts
+        if f in members:
+            refs |= i["refs"]
+        row = {"file": os.path.relpath(f, projects_dir()), "kind": transcript_kind(f), "bytes": os.path.getsize(f),
+               "first": i["first"], "last": last, "title": session_title(f),
+               "in_this_session": f in members}
+        if args.find:
+            row["contains_find"] = _mentions(f, [args.find]) or _mentions(f, [json.dumps(args.find)[1:-1]])
+        files.append(row)
+    missing = refs - all_uuids
+    retention = {}
+    for label, sp in (("user", os.path.join(claude_home(), "settings.json")),
+                      ("project", os.path.join(os.getcwd(), ".claude", "settings.json")),
+                      ("local", os.path.join(os.getcwd(), ".claude", "settings.local.json"))):
+        try:
+            with open(sp, "r", encoding="utf-8") as fh:
+                v = json.load(fh).get("cleanupPeriodDays")
+            if v is not None:
+                retention[label] = v
+        except Exception:
+            pass
+    mine = [x for x in files if x["in_this_session"]]
+    my_titles = {x["title"] for x in mine if x["title"]}
+    earliest = min((x["first"] for x in mine if x["first"]), default="")
+    store = load_store(state)
+    tree_first = min((p["time"] for p in store["prompts"].values() if p["time"]), default="")
+    verdict = []
+    if missing:
+        verdict.append(f"{len(missing)} earlier message(s) this session continues from are NOT on disk any more: "
+                       f"possibly removed by Claude Code's retention sweep (cleanupPeriodDays, default 30 days). "
+                       f"No tool can read them from this machine; a backup of ~/.claude/projects is the only source.")
+    if any(x["kind"] in ("superseded", "orphaned") for x in mine):
+        verdict.append("set-aside copies (superseded/orphaned) belong to this session and are now included in scans.")
+    if not retention and not my_titles:        # Desktop conversations (they have a title) are kept at any age
+        verdict.append("cleanupPeriodDays is not set: terminal/IDE sessions are deleted 30 days after their last use "
+                       "(sessions last used in Claude Desktop are kept, Claude Code v2.1.248+). To keep long sessions, set "
+                       "e.g. \"cleanupPeriodDays\": 3650 in ~/.claude/settings.json (only the user can decide this).")
+    if tree_first and earliest and tree_first[:19] > earliest[:19]:
+        verdict.append(f"the tree starts at {tree_first[:10]} but this session's files go back to {earliest[:10]}: "
+                       f"run the skill again to ingest the earlier files.")
+    n_title = sum(1 for x in mine if x["title"]) - 1
+    if n_title > 0:
+        verdict.append(f"this Claude Desktop conversation is continued over {n_title + 1} transcript files with the "
+                       f"same title; all are scanned (turn off with --no-same-title).")
+    if args.find:
+        found = [x["file"] for x in files if x.get("contains_find")]
+        verdict.append(f"text {args.find!r} found in: {found or 'no transcript of these folders'}"
+                       + ("" if not found or all(x['in_this_session'] for x in files if x.get('contains_find'))
+                          else " -> not part of the scanned session; add with scan --with <file>"))
+    if len(folders) > 1:
+        verdict.append(f"this session is spread over {len(folders)} project folders (working directory changed, "
+                       f"e.g. worktree or /cd); all of them are now scanned.")
+    print(json.dumps({"session": sid, "found_by": how, "project_folder": proj, "session_folders": folders,
+                      "files_in_project": len(files), "files_of_this_session": len(mine),
+                      "session_covers": {"from": earliest, "to": max((x["last"] for x in mine), default="")},
+                      "tree_covers_from": tree_first, "missing_earlier_messages": len(missing),
+                      "cleanupPeriodDays": retention or "not set (default 30)",
+                      "verdict": verdict or ["no gap found: every file this session references is on disk"],
+                      "files": files}, ensure_ascii=False, indent=1))
 
 
 def cmd_scan(args):
@@ -394,6 +618,8 @@ def cmd_scan(args):
         remember_source(store, f)
     check_writable(store_path(state))            # state must not live in a source
     store["lineage"] = files
+    if getattr(args, "_with_refs", None):
+        store["with"] = args._with_refs
     added, attached = scan_files(store, files, args)
     save_store(state, store, "scan", {"files": len(files), "new_prompts": added})
     cur = getattr(args, "_cur", None)
@@ -402,13 +628,71 @@ def cmd_scan(args):
                       "state": state, "files": files, "segments": store["segment"],
                       "events": len(store["events"]), "new_prompts": added,
                       "replies_attached": attached, "total_prompts": len(store["prompts"]),
-                      "pending": pend, "source_files_modified": 0}, ensure_ascii=False, indent=1))
+                      "pending": pend, "added_by_same_title": getattr(args, "_same_title", []),
+                      "source_files_modified": 0}, ensure_ascii=False, indent=1))
+
+
+FENCE_RE = re.compile(r"^[ \t]*(```|~~~)[ \t]*([\w.+#-]*)[^\n]*\n(.*?)(?:^[ \t]*\1[ \t]*$|\Z)", re.S | re.M)
+
+
+def strip_code(text):
+    """model input only: fenced code blocks -> one line '[code: lang, N lines]'. Originals untouched."""
+    if not text or "```" not in text and "~~~" not in text:
+        return text
+
+    def one(m):
+        n = len(m.group(3).rstrip("\n").splitlines())
+        return f"[code{': ' + m.group(2) if m.group(2) else ''}, {n} lines]"
+    return FENCE_RE.sub(one, text)
+
+
+def for_model(args, text):
+    return text if getattr(args, "keep_code", False) else strip_code(text)
+
+
+def tt_key(ts, text):
+    return hashlib.sha1(((ts or "")[:19] + "\0" + text.strip()).encode("utf-8")).hexdigest()[:16]
+
+
+def backfill_tt(store):
+    """older states have no (time, text) key: rebuild it read-only from the sources by pointer."""
+    tt = store.setdefault("tt", {})
+    for pid, p in store["prompts"].items():
+        if p.get("tt") or not p.get("ptr"):
+            continue
+        try:
+            ev = _line_at(store, p["ptr"], p.get("uuid"))
+        except Exception:
+            ev = None
+        if not ev:
+            continue
+        t, _, _ = text_of((ev.get("message") or {}).get("content"))
+        t = clean_prompt(t)[0]
+        if t:
+            p["tt"] = tt_key(p["time"], t)
+            tt.setdefault(p["tt"], pid)
+
+
+def same_title_files(files):
+    """transcripts in the same project folder(s) that carry the same Claude Desktop conversation title.
+    Claude Desktop continues one conversation in new transcript files without a parent link; the
+    title (<session>/custom-title.json) is what ties them together."""
+    titles = {session_title(f).strip() for f in files} - {""}
+    if not titles:
+        return []
+    out = []
+    for d in sorted({os.path.dirname(f) for f in files}):
+        for g in transcripts_in(d):
+            if g not in files and session_title(g).strip() in titles:
+                out.append(g)
+    return out
 
 
 def scan_files(store, files, args):
     """Incremental, read-only ingest of transcript files into the store. Returns (added, attached).
     Before reading on, checks that the part read last time is still byte-identical."""
     seen = set(store["seen"])
+    backfill_tt(store)
     before = {f: os.stat(f) for f in files}
     added = attached = 0
     for f in files:
@@ -469,7 +753,7 @@ def add_event(store, kind, ts, sid, detail):
 
 def ingest_event(store, ev, path, args, loc=None):
     t = ev.get("type")
-    sid = ev.get("sessionId") or os.path.basename(path).split(".jsonl")[0]
+    sid = ev.get("sessionId") or session_of_file(path)
     new_sess = sid not in store["sessions"]
     sess = store["sessions"].setdefault(sid, {"title": "", "cwd": "", "first": "", "last": "",
                                               "source": path})
@@ -518,8 +802,13 @@ def ingest_event(store, ev, path, args, loc=None):
         if pid in store["prompts"]:
             store["open_prompt"][sid] = pid
             return 0, 0
+        tk = tt_key(ts, text)
+        if tk in store.setdefault("tt", {}):          # same prompt copied into a continuation file
+            store["open_prompt"].pop(sid, None)
+            return 0, 0
+        store["tt"][tk] = pid
         store["prompts"][pid] = {
-            "id": pid, "uuid": ev.get("uuid", ""), "session": sid, "time": ts, "kind": kind,
+            "tt": tk, "id": pid, "uuid": ev.get("uuid", ""), "session": sid, "time": ts, "kind": kind,
             "text": text if args.store_text else "",            # default: not re-stored
             "ptr": list(loc) if loc else None, "bytes": len(text.encode("utf-8")),
             "images": imgs, "n": len(store["prompts"]) + 1, "segment": store["segment"],
@@ -1257,6 +1546,8 @@ def cmd_reread(args):
     ids = [i for i in args.ids if i in store["prompts"]]
     ids = charge_reread(store, ids)
     out = [fetch_prompt(store, i) for i in ids]
+    for o in out:
+        o["prompt"], o["reply"] = for_model(args, o["prompt"]), for_model(args, o["reply"])
     save_store(state, store, "reread", {"ids": ids}, touch=False)
     rv = store["review"]
     print(json.dumps({"reread_used_bytes": rv["used_bytes"], "reread_budget_bytes": rv["budget_bytes"],
@@ -1498,7 +1789,8 @@ def cmd_pending(args):
         o = fetch_prompt(store, p["id"])
         it = {"id": p["id"], "date": p["time"][:16].replace("T", " "), "kind": p["kind"],
               "needs": ("classify+digest" if not p.get("node") else "digest"),
-              "prompt": short(o["prompt"], args.chars), "reply": short(o["reply"], args.reply_chars)}
+              "prompt": short(for_model(args, o["prompt"]), args.chars),
+              "reply": short(for_model(args, o["reply"]), args.reply_chars)}
         if p.get("node") and p["node"] in idx:
             it["path"] = list(idx[p["node"]][1])
         items.append(it)
@@ -1783,10 +2075,18 @@ def main():
     ap.add_argument("--state", help="state dir (default ~/.claude/session-tree/<session-id>)")
     ap.add_argument("--session", help="session id (default: the current session, $CLAUDE_CODE_SESSION_ID)")
     ap.add_argument("--all", action="store_true", help="all sessions in ~/.claude/projects (explicit request only)")
+    ap.add_argument("--session-only", action="store_true",
+                    help="only this conversation (its linked files and same-title Desktop files), not the whole project folder")
+    ap.add_argument("--keep-code", action="store_true",
+                    help="send code blocks to the model too (default: replaced by '[code: lang, N lines]')")
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     s = sp.add_parser("scan")
     s.add_argument("--source", help="explicit dir or .jsonl file (default: current session's file)")
+    s.add_argument("--with", dest="with_", action="append", metavar="ID|FILE",
+                   help="add a transcript you know belongs to this conversation (session id, file name or path)")
+    s.add_argument("--no-same-title", action="store_true",
+                   help="do not add transcripts that carry the same Claude Desktop conversation title")
     s.add_argument("--current-project", action="store_true", help="all sessions of this cwd's project")
     s.add_argument("--include-subagents", action="store_true")
     s.add_argument("--no-lineage", action="store_true", help="ignore earlier transcripts this session continues from")
@@ -1798,6 +2098,8 @@ def main():
     s = sp.add_parser("estimate", help="dry run: tokens, time and cost of the work, before any of it is done")
     s.add_argument("--source"); s.add_argument("--current-project", action="store_true")
     s.add_argument("--include-subagents", action="store_true"); s.add_argument("--no-lineage", action="store_true")
+    s.add_argument("--with", dest="with_", action="append", metavar="ID|FILE")
+    s.add_argument("--no-same-title", action="store_true")
     s.add_argument("--limit", type=int, default=40); s.add_argument("--chars", type=int, default=1200)
     s.add_argument("--reply-chars", type=int, default=1500)
     s.add_argument("--context", type=int, default=None,
@@ -1841,6 +2143,10 @@ def main():
     s = sp.add_parser("fetch", help="print original prompt+reply by id or tree path (read-only)")
     s.add_argument("ids", nargs="*"); s.add_argument("--path", help='e.g. "A/B/C"')
     s.set_defaults(fn=cmd_fetch)
+
+    s = sp.add_parser("diagnose", help="read-only: which files make up this session, missing parts, retention")
+    s.add_argument("--find", help="text from an old message (e.g. copied from the app): which transcript holds it")
+    s.set_defaults(fn=cmd_diagnose)
 
     s = sp.add_parser("verify", help="prove sources are unchanged (sha256 of the already-read prefix)")
     s.set_defaults(fn=cmd_verify)
