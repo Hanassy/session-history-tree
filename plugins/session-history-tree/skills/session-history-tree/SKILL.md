@@ -61,6 +61,14 @@ outputs (file contents, edits, command output) are never sent, only a one-line s
 `Edit model.py`. Opening a leaf still shows the full original, code included. `--keep-code` turns
 the stripping off.
 
+**Large runs: start from a fresh session.** Every batch handed to a sub-agent also costs calls in
+the conversation that runs the skill, and each of those re-sends that conversation's whole context.
+In a long conversation (~200k tokens) that overhead can be larger than the work itself. The tree is
+per project, so when `estimate` shows the main-conversation tokens dominating, tell the user to open
+a **new, short Claude Code session in the same project folder** and run the skill there: it picks up
+the existing tree (the newest per-session tree of any conversation in the folder is adopted once)
+and the overhead per call drops to the fresh session's small context.
+
 Set-aside copies of the session's transcript (`<session>.jsonl.superseded-<ts>`,
 `<session>.orphaned-<ts>-<x>.jsonl`) are part of the session and are scanned too.
 A session that changed working directory (a worktree, `/cd`) keeps its earlier transcripts in a

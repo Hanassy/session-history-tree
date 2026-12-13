@@ -269,8 +269,13 @@ def setup_state(args):
         sid, path, _ = current_session(args)
         if path and not getattr(args, "session_only", False):
             state = _real(os.path.join(default_state_dir(), "project-" + os.path.basename(os.path.dirname(path))))
-            old = os.path.join(default_state_dir(), sid, "store.json")
-            if not os.path.exists(os.path.join(state, "store.json")) and os.path.isfile(old):
+            # adopt an older per-session tree of any conversation in this project folder (newest first),
+            # so a run from a fresh, short session continues the existing tree
+            olds = [os.path.join(default_state_dir(), session_of_file(f), "store.json")
+                    for f in transcripts_in(os.path.dirname(path))]
+            olds = sorted((o for o in set(olds) if os.path.isfile(o)), key=os.path.getmtime, reverse=True)
+            old = olds[0] if olds else ""
+            if not os.path.exists(os.path.join(state, "store.json")) and old:
                 ALLOWED_WRITE_ROOTS.add(state)
                 with open(old, "r", encoding="utf-8") as fh:
                     data = fh.read()
