@@ -1,6 +1,8 @@
 # Changelog
 
 ## 8.0.0
+- A fresh session in the same project adopts the newest existing per-session tree, so large runs can
+  start from a short conversation (much less overhead per sub-agent call).
 - Claude Code default scope is the whole code project: every transcript in the session's project
   folder (plus worktree/`/cd` folders it continues from), one tree per project. `--session-only`
   keeps the old per-conversation scope. An older per-session state is copied in once.
