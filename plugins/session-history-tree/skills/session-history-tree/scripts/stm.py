@@ -2105,8 +2105,8 @@ def main():
     s.add_argument("--include-subagents", action="store_true"); s.add_argument("--no-lineage", action="store_true")
     s.add_argument("--with", dest="with_", action="append", metavar="ID|FILE")
     s.add_argument("--no-same-title", action="store_true")
-    s.add_argument("--limit", type=int, default=40); s.add_argument("--chars", type=int, default=1200)
-    s.add_argument("--reply-chars", type=int, default=1500)
+    s.add_argument("--limit", type=int, default=40, help="prompts per batch (default %(default)s): one batch = one model call / sub-agent unit"); s.add_argument("--chars", type=int, default=1200, help="max characters of each prompt sent to the model (default %(default)s)")
+    s.add_argument("--reply-chars", type=int, default=1500, help="max characters of each reply sent to the model (default %(default)s)")
     s.add_argument("--context", type=int, default=None,
                    help="running context tokens re-sent per model call (default: measured from the live "
                         "transcript in Claude Code; pass your own estimate in chat)")
@@ -2115,7 +2115,7 @@ def main():
     s.add_argument("--model", help="way 2: estimate running the work in sub-agents on this model too")
     s.add_argument("--chunk", type=int, default=3, help="batches per sub-agent")
     s.add_argument("--review", action="store_true", help="estimate a review pass instead of a build")
-    s.add_argument("--max-reread", default="10%", help="review: cap on originals re-read, % of source bytes")
+    s.add_argument("--max-reread", default="10%", help="review: cap on originals re-read, %% of source bytes")
     s.add_argument("--lift", default="0", help="review: link scope in levels above the leaf (0..N or no)")
     s.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
                    help="way 2: reasoning effort passed to each sub-agent")
@@ -2127,7 +2127,7 @@ def main():
     s = sp.add_parser("review", help="a reviewing model re-organizes the tree from the digests")
     s.add_argument("--model", default=""); s.add_argument("--max-reread", default="10%")
     s.add_argument("--lift", default="0", help="0..N levels above the leaf, or no (whole tree)")
-    s.add_argument("--offset", type=int, default=0); s.add_argument("--limit", type=int, default=80)
+    s.add_argument("--offset", type=int, default=0); s.add_argument("--limit", type=int, default=80, help="prompts per batch (default %(default)s): one batch = one model call / sub-agent unit")
     s.add_argument("--done", action="store_true", help="close the review")
     s.set_defaults(fn=cmd_review)
 
@@ -2138,11 +2138,11 @@ def main():
     s.set_defaults(fn=cmd_approve)
 
     s = sp.add_parser("ingest-json"); s.add_argument("file")
-    s.add_argument("--reply-chars", type=int, default=0)
+    s.add_argument("--reply-chars", type=int, default=0, help="max characters of each reply sent to the model (default %(default)s)")
     s.set_defaults(fn=cmd_ingest_json)
 
-    s = sp.add_parser("pending"); s.add_argument("--limit", type=int, default=40)
-    s.add_argument("--chars", type=int, default=1200); s.add_argument("--reply-chars", type=int, default=1500)
+    s = sp.add_parser("pending"); s.add_argument("--limit", type=int, default=40, help="prompts per batch (default %(default)s): one batch = one model call / sub-agent unit")
+    s.add_argument("--chars", type=int, default=1200, help="max characters of each prompt sent to the model (default %(default)s)"); s.add_argument("--reply-chars", type=int, default=1500, help="max characters of each reply sent to the model (default %(default)s)")
     s.set_defaults(fn=cmd_pending)
 
     s = sp.add_parser("fetch", help="print original prompt+reply by id or tree path (read-only)")
